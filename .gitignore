@@ -1,0 +1,5 @@
+# Personal data never belongs in this (potentially public) repo.
+*setup*.json
+*backup*.json
+.DS_Store
+node_modules/
