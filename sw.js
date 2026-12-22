@@ -1,5 +1,5 @@
 /* Offline support. Network first so updates arrive; cached copy when offline. Never touches your data. */
-const CACHE = 'filter-tracker-v1';
+const CACHE = 'filter-tracker-v2';
 const FILES = ['./', 'index.html', 'styles.css', 'engine.js', 'app.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(

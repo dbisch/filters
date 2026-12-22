@@ -101,3 +101,22 @@ test('damaged values are repaired, not trusted', () => {
   assert.equal(n.units[0].cadr, 150); assert.equal(n.season.length, 12); assert.equal(n.units[0].items[0].installed, null);
   E.summary(n, T);
 });
+test('day and night speeds split the hours; Max sessions cut into the day first', () => {
+  const u = fresh().units[0]; Object.assign(u.usage[0], { speed: 'auto', night: '2', nightHours: 8 });
+  assert.ok(Math.abs(E.airDay(u, E.dn(T)).eq - (16 * 0.4 + 8 * 0.6)) < 1e-9);
+  u.boosts = [{ d: T, h: 18 }];
+  const d = E.airDay(u, E.dn(T));
+  assert.equal(d.hours, 24); assert.ok(Math.abs(d.eq - (18 + 6 * 0.6)) < 1e-9);
+});
+test('ACH reports day, night and 24-hour average', () => {
+  const s = fresh(); Object.assign(s.units[0].usage[0], { speed: 'auto', night: '2', nightHours: 8 });
+  const a = E.ach(s.zones[0], s, T), k = 328 * 60 / 4000;
+  assert.ok(Math.abs(a.now - k * 0.4) < 1e-9 && Math.abs(a.night - k * 0.6) < 1e-9 && Math.abs(a.avg - k * 11.2 / 24) < 1e-9);
+});
+test('v1 data moves the deodorization filter to a fixed 6 months, but keeps custom values', () => {
+  const v1 = b => { const s = JSON.parse(JSON.stringify(E.defaults())); s.v = 1; const u = s.units[1]; Object.assign(u.items[1], { baseMonths: b, capMonths: 12, installed: '2026-01-01' }); u.usage = [{ d: '2020-01-01', speed: '3', hours: 24 }]; return E.normalize(s); };
+  const s = v1(6), r = get(s, s.units[1].items[1].id);
+  assert.equal(r.item.baseMonths, null); assert.equal(E.iso(r.due), '2026-07-03');
+  assert.equal(v1(9).units[1].items[1].baseMonths, 9);
+  assert.deepEqual(E.normalize(JSON.parse(JSON.stringify(s))), s);
+});

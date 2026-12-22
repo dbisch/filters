@@ -72,7 +72,12 @@
   };
   const seg = (act, id, cur, opts, label) => '<div class="seg" role="group" aria-label="' + esc(label) + '">' + opts.map(o =>
     '<button data-act="' + act + '" data-id="' + esc(id) + '" data-v="' + o[0] + '" aria-pressed="' + (String(cur) === o[0]) + '">' + o[1] + '</button>').join('') + '</div>';
-  const speedSeg = u => seg('speed', u.id, E.at(u.usage, E.dn(day())).speed, [['off', 'Off'], ['1', '1'], ['2', '2'], ['3', 'Max'], ['auto', 'Auto']], u.name + ' fan speed');
+  const SEG = [['off', 'Off'], ['1', '1'], ['2', '2'], ['3', 'Max'], ['auto', 'Auto']];
+  const speedSeg = u => {
+    const x = E.at(u.usage, E.dn(day()));
+    return (x.night ? '<small>Day</small>' : '') + seg('speed', u.id, x.speed, SEG, u.name + ' fan speed') +
+      (x.night ? '<small style="display:block;margin-top:8px">Overnight, ' + r1(x.nightHours) + ' h</small>' + seg('night', u.id, x.night, SEG, u.name + ' overnight fan speed') : '');
+  };
   const find = id => { for (const u of S.units) { const i = u.items.find(x => x.id === id); if (i) return { unit: u, item: i }; } return null; };
   const unitOf = id => S.units.find(u => u.id === id);
 
@@ -138,11 +143,11 @@
       const a = E.ach(z, S, day());
       h += '<div class="card"><div class="row"><div class="grow"><h3>' + esc(z.name) + '</h3><small>' + int(z.sqft) + ' sq ft × ' + r1(z.ceil) + ' ft</small></div><button data-act="edit-zone" data-id="' + esc(z.id) + '" aria-label="Edit room ' + esc(z.name) + '">Edit room</button></div>';
       if (a.units.length) {
-        h += '<div class="row" style="margin:12px 0"><div><div class="ach">' + r1(a.now) + ' ACH</div><small>air changes per hour now</small></div><div style="text-align:right"><b>' + r1(a.max) + '</b> <small>at Max</small></div></div>' +
+        h += '<div class="row" style="margin:12px 0"><div><div class="ach">' + r1(a.now) + ' ACH</div><small>air changes per hour ' + (a.split ? 'by day' : 'now') + '</small></div><div style="text-align:right">' + (a.split ? '<b>' + r1(a.night) + '</b> <small>overnight</small><br>' : '') + '<b>' + r1(a.max) + '</b> <small>at Max</small></div></div>' +
           '<div class="note">' + (a.now >= 4.8 ? 'Above the common 4.8 ACH target used for “covers X sq ft” ratings.' : 'Below the common 4.8 ACH target used for “covers X sq ft” ratings.' + (a.max < 4.8 ? ' Even Max doesn’t reach it here.' : '')) +
-          ' Math: ' + r1(a.cfm) + ' CFM × 60 ÷ ' + int(a.vol) + ' cu ft.' + (Math.abs(a.avg - a.now) > 0.05 ? ' Averaged over run hours: ' + r1(a.avg) + '.' : '') + ' Calculated, not measured.</div>';
+          ' Math: ' + r1(a.cfm) + ' CFM × 60 ÷ ' + int(a.vol) + ' cu ft.' + (Math.abs(a.avg - a.now) > 0.05 ? ' 24-hour average: ' + r1(a.avg) + '.' : '') + ' Calculated, not measured.</div>';
       } else h += '<p class="sub">No purifier in this room.</p>';
-      for (const x of a.units) h += '<div class="item"><div class="row"><div class="grow"><h3>' + esc(x.unit.name) + '</h3><small>' + esc(x.unit.model) + ' · CADR ' + int(x.max) + ' · ' + r1(x.cfm) + ' CFM now · ' + r1(x.hours) + ' h/day</small></div><button data-act="edit-unit" data-id="' + esc(x.unit.id) + '" aria-label="Edit ' + esc(x.unit.name) + '">Edit</button></div>' + speedSeg(x.unit) + '<div style="margin-top:12px">' + items(x.unit) + '</div></div>';
+      for (const x of a.units) h += '<div class="item"><div class="row"><div class="grow"><h3>' + esc(x.unit.name) + '</h3><small>' + esc(x.unit.model) + ' · CADR ' + int(x.max) + ' · ' + r1(x.cfm) + ' CFM ' + (x.split ? 'by day' : 'now') + ' · ' + r1(x.hours) + ' h/day</small></div><button data-act="edit-unit" data-id="' + esc(x.unit.id) + '" aria-label="Edit ' + esc(x.unit.name) + '">Edit</button></div>' + speedSeg(x.unit) + '<div style="margin-top:12px">' + items(x.unit) + '</div></div>';
       h += '</div>';
     }
     h += '<div class="btns"><button data-act="add-unit"' + (S.zones.length ? '' : ' disabled') + '>Add purifier</button><button data-act="add-zone">Add room</button></div>';
@@ -260,6 +265,7 @@
     close, tab: d => { tab = d.v; render(true); },
     start() { S = E.defaults(); save(); render(true); },
     speed(d) { const u = unitOf(d.id); commit(() => { u.usage = E.setLog(u.usage, day(), { speed: d.v }); }, u.name + ': ' + E.SPEEDS[d.v]); if (sheet.open) A.why({ id: sheet.dataset.item }); },
+    night(d) { const u = unitOf(d.id); commit(() => { u.usage = E.setLog(u.usage, day(), { night: d.v }); }, u.name + ' overnight: ' + E.SPEEDS[d.v]); if (sheet.open) A.why({ id: sheet.dataset.item }); },
     boost(d) { const u = unitOf(d.id); if (E.airDay(u, E.dn(day())).boost >= 24) return; commit(() => { u.boosts.push({ d: day(), h: 1 }); }, 'Added 1 h at Max today'); },
     fan(d) { const u = unitOf(d.id); commit(() => { u.usage = E.setLog(u.usage, day(), { fan: d.v }); }, 'HVAC fan updated'); },
     water(d) {
@@ -304,7 +310,7 @@
       if (wash) F.push(['days', 'Clean every (days)', 'number', E.monthsToDays(i.capMonths), { req: true, min: 3, max: 365 }]);
       else {
         if (water) F.push(['baseGal', 'Rated gallons', 'number', i.baseGal === null ? '' : i.baseGal, { min: 1, help: 'Leave empty if the maker gives none.' }]);
-        else F.push(['baseMonths', 'Rated life in months', 'number', i.baseMonths, { req: true, min: 0.5, max: 120, help: 'At typical use. The multipliers adjust this.' }]);
+        else F.push(['baseMonths', 'Rated life in months', 'number', i.baseMonths === null ? '' : i.baseMonths, { min: 0.5, max: 120, help: 'At typical use. The multipliers adjust this. Leave empty for a fixed schedule.' }]);
         F.push(['capMonths', 'Never longer than (months)', 'number', i.capMonths === null ? '' : i.capMonths, { req: true, min: 0.5, max: 120, help: 'Hard calendar limit, however light the use.' }]);
       }
       F.push(['note', 'Note (optional)', 'area', i.note]);
@@ -331,14 +337,16 @@
         ['zoneId', 'Room', 'select', u.zoneId, { opts: S.zones.map(z => [z.id, z.name]) }],
         ['cadr', 'CADR at Max (CFM, smoke)', 'number', u.cadr, { req: true, max: 3000 }],
         ['speed', 'Usual fan speed', 'select', now.speed, { opts: ['1', '2', '3', 'auto', 'off'].map(k => [k, E.SPEEDS[k]]) }],
-        ['hours', 'Hours per day', 'number', now.hours, { req: true, max: 24 }], RETRO,
+        ['night', 'Overnight speed', 'select', now.night || 'same', { opts: [['same', 'Same as usual']].concat(['1', '2', '3', 'auto', 'off'].map(k => [k, E.SPEEDS[k]])) }],
+        ['nightHours', 'Overnight hours', 'number', now.nightHours, { req: true, max: 24, help: 'Used only when the overnight speed is different.' }],
+        ['hours', 'Total hours per day', 'number', now.hours, { req: true, max: 24 }], RETRO,
         ['kitchen', 'Open to the kitchen', 'check', u.kitchen], ['fire', 'Fireplace', 'select', u.fire, FIRE],
         ['', '<h2>Assumptions</h2><p class="sub">Airflow as a percentage of Max.</p><div class="grid2">', 'html'],
         ['f1', 'Speed 1 (%)', 'number', Math.round(u.frac[1] * 100), { req: true, max: 100 }], ['f2', 'Speed 2 (%)', 'number', Math.round(u.frac[2] * 100), { req: true, max: 100 }],
         ['f3', 'Max (%)', 'number', Math.round(u.frac[3] * 100), { req: true, max: 100 }], ['fa', 'Auto average (%)', 'number', Math.round(u.frac.auto * 100), { req: true, max: 100 }], ['', '</div>', 'html'],
         ['refHours', 'Full-speed hours per day behind the rated life', 'number', u.refHours, { req: true, min: 0.5, max: 24, help: 'Assumption: 8. Higher means a longer estimate.' }]
       ], o => commit(() => {
-        u.usage = E.setLog(u.usage, day(), { speed: o.speed, hours: o.hours }, o.retro);
+        u.usage = E.setLog(u.usage, day(), { speed: o.speed, hours: o.hours, night: o.night === 'same' ? null : o.night, nightHours: o.nightHours }, o.retro);
         ['name', 'model', 'zoneId', 'cadr', 'kitchen', 'fire', 'refHours'].forEach(k => { u[k] = o[k]; });
         u.frac = { 1: o.f1 / 100, 2: o.f2 / 100, 3: o.f3 / 100, auto: o.fa / 100 };
       }, 'Saved'), 'Save', '<button class="danger wide" style="margin-top:12px" data-act="del-unit" data-id="' + esc(u.id) + '">Remove this purifier</button>');

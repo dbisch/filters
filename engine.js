@@ -5,7 +5,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const VERSION = 1;
+  const VERSION = 2;
   const DAY = 86400000;
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const LIGHT_FRESH_DAYS = 30;
@@ -77,10 +77,17 @@
   function airDay(unit, n) {
     const u = at(unit.usage, n);
     const boost = clamp(unit.boosts.filter(b => dn(b.d) === n).reduce((a, b) => a + b.h, 0), 0, 24);
-    const base = u.speed === 'off' ? 0 : Math.max(0, Math.min(u.hours, 24 - boost));
-    const frac = u.speed === 'off' ? 0 : unit.frac[u.speed];
-    return { speed: u.speed, hours: base + boost, base, boost, frac, eq: base * frac + boost * unit.frac[3] };
+    /* Max sessions replace daytime hours first, then overnight hours. */
+    let nightH = u.night ? Math.min(u.nightHours, u.hours) : 0, dayH = u.hours - nightH;
+    const over = Math.max(0, u.hours + boost - 24), cut = Math.min(over, dayH);
+    dayH -= cut; nightH -= over - cut;
+    const parts = [[u.speed, dayH], [u.night, nightH]].filter(p => p[0] && p[0] !== 'off' && p[1] > 0);
+    return {
+      parts, boost, hours: parts.reduce((a, p) => a + p[1], 0) + boost,
+      eq: parts.reduce((a, p) => a + p[1] * unit.frac[p[0]], 0) + boost * unit.frac[3]
+    };
   }
+  const speedText = u => u.night ? SPEEDS[u.speed] + ' by day, ' + SPEEDS[u.night] + ' for ' + r1(Math.min(u.nightHours, u.hours)) + ' h overnight' : SPEEDS[u.speed];
 
   const petFactor = p => 1 + 0.1 * Math.min(p, 5);
   function events(s, n) {
@@ -94,8 +101,8 @@
     if (unit.type === 'air') {
       const d = airDay(unit, n);
       add('Runtime and fan speed', d.eq / unit.refHours,
-        r1(d.base) + ' h at ' + SPEEDS[d.speed] + ' (' + Math.round(d.frac * 100) + '% airflow)' +
-        (d.boost ? ' + ' + r1(d.boost) + ' h at Max' : '') + ' = ' + r1(d.eq) +
+        (d.parts.map(p => r1(p[1]) + ' h at ' + SPEEDS[p[0]] + ' (' + Math.round(unit.frac[p[0]] * 100) + '% airflow)')
+          .concat(d.boost ? r1(d.boost) + ' h at Max' : []).join(' + ') || 'Off') + ' = ' + r1(d.eq) +
         ' full-speed hours, against ' + r1(unit.refHours) + ' assumed in the rated life');
       if (unit.kitchen) add('Cooking', COOKING[env.cooking][0], COOKING[env.cooking][1] + ', open to this room');
     } else {
@@ -206,6 +213,8 @@
       const late = overdueWindows.filter(x => x.to > r.start);
       if (late.length) st.push('Stage dependency: ' + late.map(x => x.name).join(', ') + ' ran past due while this was installed, so those days count ' + Math.round(s.depPenalty * 100) + '% extra' + (penNow > 1 ? ' (happening now, × ' + r2(penNow) + ')' : '') + '.');
       else if (unit.items.indexOf(item) > 0) st.push('Stage dependency: every stage before this one is on time, so no penalty.');
+    } else if (!item.baseMonths) {
+      st.push('Fixed schedule: no usage multipliers, only the calendar limit.');
     } else {
       const l = loadOn(unit, s, asOf);
       out.today = l.total; out.factors = l.factors;
@@ -248,11 +257,13 @@
   function ach(zone, s, day) {
     const vol = zone.sqft * zone.ceil, n = dn(day);
     const units = s.units.filter(u => u.type === 'air' && u.zoneId === zone.id).map(u => {
-      const x = at(u.usage, n), frac = x.speed === 'off' ? 0 : u.frac[x.speed];
-      return { unit: u, speed: x.speed, hours: x.hours, cfm: u.cadr * frac, max: u.cadr, avg: u.cadr * frac * x.hours / 24 };
+      const x = at(u.usage, n), cfm = k => k === 'off' ? 0 : u.cadr * u.frac[k];
+      const nightH = x.night ? Math.min(x.nightHours, x.hours) : 0;
+      return { unit: u, use: x, hours: x.hours, split: !!x.night, cfm: cfm(x.speed), night: cfm(x.night || x.speed), max: u.cadr,
+        avg: (cfm(x.speed) * (x.hours - nightH) + (x.night ? cfm(x.night) * nightH : 0)) / 24 };
     });
     const sum = k => units.reduce((a, x) => a + x[k], 0), per = c => vol > 0 ? c * 60 / vol : 0;
-    return { zone, vol, units, cfm: sum('cfm'), now: per(sum('cfm')), max: per(sum('max')), avg: per(sum('avg')) };
+    return { zone, vol, units, split: units.some(x => x.split), cfm: sum('cfm'), now: per(sum('cfm')), night: per(sum('night')), max: per(sum('max')), avg: per(sum('avg')) };
   }
 
   /* ---------- replacing ---------- */
@@ -279,18 +290,19 @@
   const uid = () => Date.now().toString(36) + (seq++).toString(36) + Math.random().toString(36).slice(2, 6);
 
   /* ---------- defaults ---------- */
+  const DEOD_NOTE = 'Coway’s product page says 6 months and its manual says 12. This uses the shorter one as a fixed schedule.';
   const CATALOG = {
     'Coway Airmega 400': { cadr: 328, items: [['Max2 filter (HEPA + carbon)', 12, 12]] },
     'Coway Airmega 230': { cadr: 260, items: [['Max2 filter (HEPA + carbon)', 12, 12]] },
-    'Coway Airmega 150': { cadr: 153, items: [['HEPA filter', 12, 12], ['Deodorization filter', 6, 12]] },
+    'Coway Airmega 150': { cadr: 153, items: [['HEPA filter', 12, 12], ['Deodorization filter', null, 6, DEOD_NOTE]] },
     'Other': { cadr: 150, items: [['Main filter', 12, 12]] }
   };
   function newPurifier(model, name, zoneId) {
     const c = CATALOG[model] || CATALOG.Other, id = uid();
     return {
       id, type: 'air', name, model, zoneId, cadr: c.cadr, frac: { 1: 0.33, 2: 0.6, 3: 1, auto: 0.4 }, refHours: 8,
-      kitchen: false, fire: 'none', usage: [{ d: '2020-01-01', speed: '1', hours: 24 }], boosts: [],
-      items: c.items.map((x, i) => ({ id: id + '-' + i, name: x[0], kind: 'replace', part: '', baseMonths: x[1], capMonths: x[2], baseGal: null, installed: null, approx: false, light: null, note: '' }))
+      kitchen: false, fire: 'none', usage: [{ d: '2020-01-01', speed: '1', hours: 24, night: null, nightHours: 8 }], boosts: [],
+      items: c.items.map((x, i) => ({ id: id + '-' + i, name: x[0], kind: 'replace', part: '', baseMonths: x[1], capMonths: x[2], baseGal: null, installed: null, approx: false, light: null, note: x[3] || '' }))
         .concat({ id: id + '-w', name: 'Pre-filter (washable)', kind: 'wash', part: '', baseMonths: null, capMonths: 0.92, baseGal: null, installed: null, approx: false, light: null, note: '' })
     };
   }
@@ -349,7 +361,7 @@
           zoneId: s.zones.some(z => z.id === u.zoneId) ? u.zoneId : s.zones.length ? s.zones[0].id : fail('The backup has purifiers but no rooms.'),
           cadr: num(u.cadr, 150, 0, 3000), frac: { 1: num(f[1], 0.33, 0, 1), 2: num(f[2], 0.6, 0, 1), 3: num(f[3], 1, 0, 1), auto: num(f.auto, 0.4, 0, 1) },
           refHours: num(u.refHours, 8, 0.5, 24), kitchen: u.kitchen === true, fire: pick(u.fire, FIRE, 'none'),
-          usage: log(u.usage, [{ d: '2020-01-01', speed: '1', hours: 24 }], e => ({ speed: pick(String(e.speed), SPEEDS, '1'), hours: num(e.hours, 24, 0, 24) })),
+          usage: log(u.usage, [{ d: '2020-01-01', speed: '1', hours: 24, night: null, nightHours: 8 }], e => ({ speed: pick(String(e.speed), SPEEDS, '1'), hours: num(e.hours, 24, 0, 24), night: pick(String(e.night), SPEEDS, null), nightHours: num(e.nightHours, 8, 0, 24) })),
           boosts: arr(u.boosts).filter(b => isDate(b.d)).map(b => ({ d: b.d, h: num(b.h, 0, 0, 24) }))
         });
       } else if (u.type === 'hvac') {
@@ -364,6 +376,8 @@
         installed: date(i.installed), approx: i.approx === true,
         light: i.light && ['ok', 'soon', 'replace'].includes(i.light.state) && isDate(i.light.d) ? { state: i.light.state, d: i.light.d } : null, note: str(i.note)
       }));
+      /* v1 scaled this one by usage, which gave lifespans shorter than any figure Coway publishes. */
+      if (!(x.v >= 2)) o.items.forEach(i => { if (i.name === 'Deodorization filter' && i.baseMonths === 6 && i.capMonths === 12) { i.baseMonths = null; i.capMonths = 6; i.note = i.note || DEOD_NOTE; } });
       return o;
     });
     if (!s.units.length) fail('The backup contains no equipment.');
@@ -414,8 +428,8 @@
     for (const z of s.zones) {
       const a = ach(z, s, day);
       if (!a.units.length) continue;
-      L.push('- **' + z.name + '** (' + z.sqft + ' sq ft × ' + z.ceil + ' ft): ' + r1(a.now) + ' ACH now, ' + r1(a.max) + ' at max. ' +
-        a.units.map(u => u.unit.name + ' [' + u.unit.model + ', CADR ' + u.unit.cadr + '] at ' + SPEEDS[u.speed] + ', ' + r1(u.hours) + ' h/day').join('; '));
+      L.push('- **' + z.name + '** (' + z.sqft + ' sq ft × ' + z.ceil + ' ft): ' + r1(a.now) + ' ACH ' + (a.split ? 'by day, ' + r1(a.night) + ' overnight, ' : 'now, ') + r1(a.max) + ' at max. ' +
+        a.units.map(u => u.unit.name + ' [' + u.unit.model + ', CADR ' + u.unit.cadr + '] at ' + speedText(u.use) + ', ' + r1(u.hours) + ' h/day').join('; '));
     }
     L.push('', '## Usage and conditions');
     L.push('- Drinking water system: ' + r1(waterBase(w)) + ' gal/day (' + waterParts(w).map(p => p[0]).join(', ') + ')');
@@ -433,5 +447,5 @@
     return L.join('\n');
   }
 
-  return { VERSION, MONTHS, SPEEDS, COOKING, FIRE, HVAC_HOURS, CATALOG, LABEL, isDate, dn, iso, today, fmt, monthsToDays, at, setLog, waterBase, waterParts, gallonsOn, airDay, loadOn, evaluateAll, byDue, ach, markReplaced, uid, newPurifier, defaults, normalize, summary };
+  return { VERSION, MONTHS, SPEEDS, COOKING, FIRE, HVAC_HOURS, CATALOG, LABEL, isDate, dn, iso, today, fmt, monthsToDays, at, setLog, waterBase, waterParts, gallonsOn, speedText, airDay, loadOn, evaluateAll, byDue, ach, markReplaced, uid, newPurifier, defaults, normalize, summary };
 });
